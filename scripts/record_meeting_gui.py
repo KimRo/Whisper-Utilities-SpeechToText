@@ -29,6 +29,7 @@ that are transcribed in the background (queued when slower than real time) into 
 and adds each part to one merged recording as soon as it is transcribed (see doc/record_meeting.md).
 "Open last transcription" opens the newest transcript in the transcripts folder; it is greyed
 out while a transcription is running in the background (or when there is no transcript yet).
+"Open output folder", next to it, opens the output folder in Explorer.
 
 Every setting changed in the window is saved (%APPDATA%\\WhisperMeetingRecorder\\settings.json) and
 restored next time. Command-line options (--mic, --system, --model, -l, --format, --mode, --duck/--no-duck,
@@ -293,8 +294,12 @@ class App:
         btns.grid(row=17, column=0, columnspan=3, pady=(12, 0), sticky="ew")
         self.pick_btn = ttk.Button(frm, text="Transcribe a recording…", command=self.pick_recording)
         self.pick_btn.grid(row=18, column=0, columnspan=3, pady=(6, 0), sticky="ew")
-        self.open_btn = ttk.Button(frm, text="Open last transcription", command=self.open_last)
-        self.open_btn.grid(row=19, column=0, columnspan=3, pady=(6, 0), sticky="ew")
+        open_frm = ttk.Frame(frm)
+        open_frm.grid(row=19, column=0, columnspan=3, pady=(6, 0), sticky="ew")
+        self.open_btn = ttk.Button(open_frm, text="Open last transcription", command=self.open_last)
+        self.open_btn.pack(side="left", expand=True, fill="x")
+        self.folder_btn = ttk.Button(open_frm, text="Open output folder", command=self.open_root)
+        self.folder_btn.pack(side="left", expand=True, fill="x", padx=(8, 0))
 
         # Feedback ("Saved ...", errors, warnings) always at the very bottom, clearly headed
         style = ttk.Style(root)
@@ -741,6 +746,14 @@ class App:
             os.startfile(path)
         except OSError as e:
             self.status.set(f"Could not open {path.name}: {e}")
+
+    def open_root(self):
+        """Open the output folder; it is created first when nothing has been saved in it yet."""
+        try:
+            self.root_dir.mkdir(parents=True, exist_ok=True)
+            os.startfile(self.root_dir)
+        except OSError as e:
+            self.status.set(f"Could not open {self.root_dir}: {e}")
 
     # ── Log file ────────────────────────────────────────────────────────────────
     def log_path_for(self, audio: Path) -> Path:
