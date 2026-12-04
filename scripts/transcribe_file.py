@@ -50,6 +50,7 @@ import requirements_check  # noqa: E402
 requirements_check.require("transcribe", tool="transcribe_file.py")  # clear message, no traceback
 
 from faster_whisper import WhisperModel  # noqa: E402 (after the checks above)
+from stereo_check import same_signal  # noqa: E402
 
 # Repo-root "transcripts" folder (same location for all scripts)
 OUTPUT_ROOT = meeting_settings.output_root()   # one subfolder per transcription in it
@@ -231,15 +232,15 @@ def stamp(seconds: float) -> str:
     return f"[{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}]"
 
 
-def transcribe_channels(audio_path: Path, model: WhisperModel, lang: str,
+def transcribe_channels(audio_path: Path, audio, model: WhisperModel, lang: str,
                         me: str, others: str) -> str:
-    """Transcribe mic (left) and system audio (right) separately; merge by time, labelled."""
+    """Transcribe mic (left) and system audio (right) separately; merge by time, labelled.
+
+    audio: the decoded file, see load_stereo.
+    """
     import numpy as np
     print(f"{_CY}Transcribing {_WH}{audio_path.name}{_CY} per channel ({me} / {others}) ...{_R}",
           file=sys.stderr)
-    audio = load_stereo(audio_path)
-    if audio is None:
-        return ""
     entries = []   # (start, label, text)
     for samples, label in ((audio[0], me), (audio[1], others)):
         rms = float(np.sqrt(np.mean(np.square(samples)))) if samples.size else 0.0
@@ -280,9 +281,10 @@ def main() -> None:
     parser.add_argument("--cpu", action="store_true",
                         help="Force CPU inference")
     parser.add_argument("--dual-channel", choices=["auto", "on", "off"], default="auto",
-                        help="auto (default): a 2-channel file is a --separate-channels recording "
-                             "(left = microphone, right = system audio); each channel is transcribed "
-                             "separately and labelled. off = mix to one unlabeled text")
+                        help="auto (default): a 2-channel file with different sound per channel is "
+                             "a --separate-channels recording (left = microphone, right = system "
+                             "audio); each channel is transcribed separately and labelled. "
+                             "on = do this for any 2-channel file. off = mix to one unlabeled text")
     parser.add_argument("--me", default="You", help="Label for the microphone channel (default: You)")
     parser.add_argument("--others", default="External",
                         help="Label for the system-audio channel (default: External)")
@@ -319,8 +321,15 @@ def main() -> None:
         force_cpu   = args.cpu
 
     model = load_model(model_name, force_cpu)
+    audio = None
     if args.dual_channel != "off" and is_stereo(audio_path):
-        text = transcribe_channels(audio_path, model, lang_code, args.me, args.others)
+        audio = load_stereo(audio_path)
+        if audio is not None and args.dual_channel == "auto" and same_signal(audio[0], audio[1]):
+            print(f"{_DIM}Stereo file with the same sound on both channels: transcribed as one.{_R}",
+                  file=sys.stderr)
+            audio = None
+    if audio is not None:
+        text = transcribe_channels(audio_path, audio, model, lang_code, args.me, args.others)
     else:
         text = transcribe(audio_path, model, lang_code)
 

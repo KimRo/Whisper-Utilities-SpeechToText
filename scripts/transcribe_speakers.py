@@ -63,6 +63,7 @@ import warnings
 
 import meeting_settings
 import requirements_check
+from stereo_check import same_signal
 
 # Known harmless messages from torch/pyannote that only bury the useful output. Each filter
 # matches one specific message; every other warning is still shown.
@@ -542,7 +543,7 @@ def main() -> None:
                              "first appearance")
     parser.add_argument("--dual-channel", choices=["auto", "on", "off"], default="auto",
                         help="Treat a stereo file as microphone (left) + system audio (right); "
-                             "auto = on for 2-channel files")
+                             "auto = on for 2-channel files with different sound per channel")
     parser.add_argument("--me", default=ME_LABEL,
                         help=f"Label for the microphone channel (default: {ME_LABEL})")
     args = parser.parse_args()
@@ -605,6 +606,10 @@ def main() -> None:
     if dual_mode == "on" and channels.shape[0] != 2:
         fail("--dual-channel on needs a stereo file (left = microphone, right = system audio).")
     dual = channels.shape[0] == 2 and dual_mode != "off"
+    if dual and dual_mode == "auto" and same_signal(channels[0], channels[1]):
+        print(f"{_DIM}Stereo file with the same sound on both channels: treated as mono.{_R}",
+              file=sys.stderr)
+        dual = False
 
     you = None
     if dual:

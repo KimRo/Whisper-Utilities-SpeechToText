@@ -40,7 +40,7 @@ python scripts/transcribe_speakers.py            # interactive
 | `--speakers N` | Exact number of speakers (most effective accuracy hint) |
 | `--min-speakers N`, `--max-speakers N` | Bounds on the speaker count |
 | `--names A,B,C` | Names for the remote speakers, in order of first appearance |
-| `--dual-channel auto\|on\|off` | Treat a stereo file as microphone (left) + system audio (right). `auto` (default) = on for 2-channel files |
+| `--dual-channel auto\|on\|off` | Treat a stereo file as microphone (left) + system audio (right). `auto` (default) = on for 2-channel files with different sound per channel |
 | `--me NAME` | Label for the microphone channel (default `You`) |
 
 ## Meetings recorded with separate channels
@@ -59,7 +59,7 @@ Things to know:
 
 - Everyone talking into your microphone gets the `You` label, for example all people sitting in your room.
 - Use headphones. With speakers, remote voices leak into the microphone channel and can be labelled `You`. The thresholds are `YOU_RATIO` and `YOU_MIN_RMS` at the top of the script.
-- A stereo file that did *not* come from this recorder would be misread as microphone/system audio; use `--dual-channel off` for those.
+- A stereo file with the same sound on both channels (e.g. many MP4 recordings from other apps) is detected and treated as mono. Other stereo files that did *not* come from this recorder, with clearly different channels, would still be misread as microphone/system audio; use `--dual-channel off` for those.
 - If you talk while remote audio plays and the hybrid-meeting ducking option was on, your microphone is recorded quieter and may count as remote.
 
 ## Limitations
