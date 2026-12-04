@@ -62,6 +62,7 @@ import logging
 import warnings
 
 import meeting_settings
+import progress
 import requirements_check
 from stereo_check import same_signal
 
@@ -257,11 +258,14 @@ def load_whisper(model_size: str, force_cpu: bool):
     return model
 
 
-def transcribe_words(audio_path: Path, model, lang: str) -> list[tuple[float, float, str]]:
+def transcribe_words(audio_path: Path, model, lang: str,
+                     show_progress: bool = False) -> list[tuple[float, float, str]]:
     """Return [(start, end, word), ...] for the whole file."""
     print(f"{_CY}Transcribing {_WH}{audio_path.name}{_CY} ...{_R}", file=sys.stderr)
     segments, info = model.transcribe(str(audio_path), language=lang, word_timestamps=True)
     print(f"{_DIM}Language : {lang}  |  Duration: {info.duration:.1f}s{_R}", file=sys.stderr)
+    if show_progress:
+        segments = progress.track(segments, info.duration, note="Transcription")
     words = []
     for seg in segments:
         for w in seg.words or []:
@@ -535,6 +539,8 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, default=None,
                         help="Folder to save the transcript in (default: a new subfolder of the output folder)")
     parser.add_argument("--cpu", action="store_true", help="Force CPU inference")
+    parser.add_argument("--progress", action="store_true",
+                        help="Print the transcription position to stderr (used by the recorder window)")
     parser.add_argument("--speakers", type=int, default=None, help="Exact number of speakers")
     parser.add_argument("--min-speakers", type=int, default=None, help="Minimum number of speakers")
     parser.add_argument("--max-speakers", type=int, default=None, help="Maximum number of speakers")
@@ -597,7 +603,7 @@ def main() -> None:
     pipeline = load_diarizer(force_cpu)
     whisper = load_whisper(model_name, force_cpu)
 
-    words = transcribe_words(audio_path, whisper, lang_code)
+    words = transcribe_words(audio_path, whisper, lang_code, args.progress)
     if not words:
         print(f"{_OR}No speech detected.{_R}", file=sys.stderr)
         sys.exit(0)

@@ -17,6 +17,7 @@ Options:
                      transcripts folder as <YYYY-MM-DD_HH-MM-SS>_<name>.txt
     --model          Whisper model size: tiny/base/small/medium/large-v2/large-v3 (default: small)
     --cpu            Force CPU even if CUDA is available
+    --progress       Print the position reached to stderr (used by the recorder window)
 """
 
 import argparse
@@ -46,6 +47,7 @@ def _prepare_cuda_dlls() -> None:
 _prepare_cuda_dlls()
 
 import meeting_settings  # noqa: E402
+import progress  # noqa: E402
 import requirements_check  # noqa: E402
 requirements_check.require("transcribe", tool="transcribe_file.py")  # clear message, no traceback
 
@@ -188,11 +190,14 @@ def load_model(model_size: str, force_cpu: bool) -> WhisperModel:
     return model
 
 
-def transcribe(audio_path: Path, model: WhisperModel, lang: str) -> str:
+def transcribe(audio_path: Path, model: WhisperModel, lang: str,
+               show_progress: bool = False) -> str:
     print(f"{_CY}Transcribing {_WH}{audio_path.name}{_CY} ...{_R}", file=sys.stderr)
     segments, info = model.transcribe(str(audio_path), language=lang)
     detected = info.language if lang is None else lang
     print(f"{_DIM}Language : {detected}  |  Duration: {info.duration:.1f}s{_R}", file=sys.stderr)
+    if show_progress:
+        segments = progress.track(segments, info.duration)
     return " ".join(s.text.strip() for s in segments).strip()
 
 
@@ -233,7 +238,7 @@ def stamp(seconds: float) -> str:
 
 
 def transcribe_channels(audio_path: Path, audio, model: WhisperModel, lang: str,
-                        me: str, others: str) -> str:
+                        me: str, others: str, show_progress: bool = False) -> str:
     """Transcribe mic (left) and system audio (right) separately; merge by time, labelled.
 
     audio: the decoded file, see load_stereo.
@@ -242,14 +247,23 @@ def transcribe_channels(audio_path: Path, audio, model: WhisperModel, lang: str,
     print(f"{_CY}Transcribing {_WH}{audio_path.name}{_CY} per channel ({me} / {others}) ...{_R}",
           file=sys.stderr)
     entries = []   # (start, label, text)
+    channels = []  # the (samples, label) pairs that hold sound
     for samples, label in ((audio[0], me), (audio[1], others)):
         rms = float(np.sqrt(np.mean(np.square(samples)))) if samples.size else 0.0
         if rms < MIN_CHANNEL_RMS:
             print(f"{_DIM}{label}: channel is silent, skipped.{_R}", file=sys.stderr)
             continue
+        channels.append((samples, label))
+    for number, (samples, label) in enumerate(channels):
+        note = f"{label} (channel {number + 1} of {len(channels)})"
+        total = samples.size / SAMPLE_RATE
+        if show_progress:   # before transcribe(): the silence filtering takes a while
+            progress.emit(0.0, total, number / len(channels), note)
         # vad_filter: skip the silence in this channel, so a channel that only has audio later
         # on does not get its text stamped at the start (Whisper's timestamps drift over silence)
         segments, _info = model.transcribe(samples, language=lang, vad_filter=True)
+        if show_progress:
+            segments = progress.track(segments, total, number, len(channels), note)
         for s in segments:
             text = s.text.strip()
             if text:
@@ -280,6 +294,8 @@ def main() -> None:
                         help="Folder to save the transcript in (default: a new subfolder of the output folder)")
     parser.add_argument("--cpu", action="store_true",
                         help="Force CPU inference")
+    parser.add_argument("--progress", action="store_true",
+                        help="Print the position reached to stderr (used by the recorder window)")
     parser.add_argument("--dual-channel", choices=["auto", "on", "off"], default="auto",
                         help="auto (default): a 2-channel file with different sound per channel is "
                              "a --separate-channels recording (left = microphone, right = system "
@@ -329,9 +345,10 @@ def main() -> None:
                   file=sys.stderr)
             audio = None
     if audio is not None:
-        text = transcribe_channels(audio_path, audio, model, lang_code, args.me, args.others)
+        text = transcribe_channels(audio_path, audio, model, lang_code, args.me, args.others,
+                                   args.progress)
     else:
-        text = transcribe(audio_path, model, lang_code)
+        text = transcribe(audio_path, model, lang_code, args.progress)
 
     if not text:
         print(f"{_OR}No speech detected.{_R}", file=sys.stderr)

@@ -19,6 +19,7 @@ is done): "Normal" runs transcribe_file.py, "With speakers" runs transcribe_spea
 labels who says what (needs the one-time Hugging Face token, see doc/transcribe_speakers.md).
 "Transcribe a recording..." does the same for any existing audio file you pick (the dialog
 opens in the recordings folder), using the mode, language and model selected in the window.
+Meanwhile the large timer shows "position / length" of the audio, with a progress bar below it.
 The recording format (MP3 or WAV, both 16 kHz mono and sized for voice) is chosen below "Model".
 Everything shown in the Status box is also logged, with timestamps, to <recording folder>/<recording name>.log.txt
 (next to the recording; transcribing an existing file appends to <that file's name>.log.txt).
@@ -63,6 +64,7 @@ except ImportError:
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import meeting_settings as ms
+import progress
 import record_meeting as rm  # importable even when its recording packages are missing
 import requirements_check as rc
 
@@ -179,8 +181,16 @@ class App:
         self.frm = frm
 
         self.time_var = tk.StringVar(value="00:00:00")
-        ttk.Label(frm, textvariable=self.time_var, font=("Segoe UI", 28)).grid(
-            row=0, column=0, columnspan=3, pady=(0, 6))
+        time_frm = ttk.Frame(frm)
+        time_frm.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 6))
+        ttk.Label(time_frm, textvariable=self.time_var, font=("Segoe UI", 28)).pack()
+        # Shown only while an existing recording is transcribed (see update_position)
+        self.pos_frm = ttk.Frame(time_frm)
+        self.pos_bar = ttk.Progressbar(self.pos_frm, maximum=100)
+        self.pos_bar.pack(fill="x")
+        self.pos_var = tk.StringVar(value="")
+        ttk.Label(self.pos_frm, textvariable=self.pos_var, foreground="#666666").pack()
+        self.showing_position = False
 
         self.bars = {}
         for r, (key, label) in enumerate((("mic", "Microphone"), ("sys", "System audio")), 1):
@@ -695,7 +705,7 @@ class App:
         path = Path(chosen)
         self.cur_log = self.log_path_for(path)
         self.status.set(f"Selected {path.name}")
-        self.launch_transcription(path, name=path.stem)
+        self.launch_transcription(path, name=path.stem, show_position=True)
 
     def pick_dir(self):
         """Choose the output folder (every recording gets its own subfolder in it)."""
@@ -777,7 +787,7 @@ class App:
         except OSError as e:
             self.status.set(f"Could not open {path.name}: {e}")
 
-    def launch_transcription(self, path, name="meeting"):
+    def launch_transcription(self, path, name="meeting", show_position=False):
         """Transcribe in a hidden background process; progress and result show in the Status box."""
         with_speakers = self.mode.get() == "speakers"
         cmd = rm.transcribe_command(path, name, self.lang.get() or None,
@@ -785,11 +795,14 @@ class App:
                                     output_dir=self.meeting_dir(path))
         # Use python.exe (not pythonw.exe): the scripts print their progress to stderr
         cmd[0] = str(Path(sys.executable).with_name("python.exe"))
+        if show_position:
+            cmd.append("--progress")
         self.job_seq += 1
         jid = self.job_seq
         log = self.log_path_for(path)
         self.jobs[jid] = {"file": path.name, "start": time.monotonic(), "stage": "Starting",
-                          "kind": "with speakers" if with_speakers else "normal", "log": log}
+                          "kind": "with speakers" if with_speakers else "normal", "log": log,
+                          "show_position": show_position, "position": None}
         self.log(log, f"Transcribing {path.name} ({self.jobs[jid]['kind']}, language "
                       f"{self.lang.get() or 'auto'}, model {self.model.get() or 'default'})")
         threading.Thread(target=self.run_transcription, args=(jid, cmd), daemon=True).start()
@@ -798,10 +811,11 @@ class App:
 
     def run_transcription(self, jid: int, cmd: list):
         """Worker thread: run the script without a console window and report back via tx_events."""
-        ok, detail = self.run_script(cmd, lambda line: self.tx_events.put(("stage", jid, line)))
+        ok, detail = self.run_script(cmd, lambda line: self.tx_events.put(("stage", jid, line)),
+                                     lambda data: self.tx_events.put(("position", jid, data)))
         self.tx_events.put(("done", jid, ok, detail))
 
-    def run_script(self, cmd: list, on_stage) -> tuple[bool, str]:
+    def run_script(self, cmd: list, on_stage, on_position=None) -> tuple[bool, str]:
         """Run a transcribe script (no console window), call on_stage(line) for its progress lines
         and return (ok, detail): detail is the saved transcript's file name, a short message such
         as "no speech was detected", or the error."""
@@ -819,6 +833,11 @@ class App:
         for raw in proc.stderr:
             line = ANSI.sub("", raw).strip()
             if not line:
+                continue
+            position = progress.parse(line)
+            if position is not None:               # not a message: keep it out of log and errors
+                if on_position is not None:
+                    on_position(position)
                 continue
             if line.startswith(STAGES):
                 on_stage(line)
@@ -1064,6 +1083,8 @@ class App:
             if kind == "stage" and job is not None:
                 job["stage"] = rest[0]
                 self.log(job["log"], rest[0], show=False)
+            elif kind == "position" and job is not None:
+                job["position"] = rest[0]
             elif kind == "done" and job is not None:
                 ok, detail = rest
                 del self.jobs[jid]
@@ -1084,6 +1105,40 @@ class App:
         else:
             self.update_tx_progress()
 
+    def update_position(self):
+        """While an existing recording is transcribed, show "position / length" in the large
+        timer and the overall progress below it (of the newest one when several run). The timer
+        belongs to the recording while one is running."""
+        jobs = [j for j in self.jobs.values() if j["show_position"]]
+        if self.recording or not jobs:
+            if self.showing_position:
+                self.showing_position = False
+                self.pos_frm.pack_forget()
+                if not self.recording:
+                    self.time_var.set(hms(0))
+            return
+        if not self.showing_position:
+            self.showing_position = True
+            self.pos_bar["value"] = 0
+            self.pos_var.set("Preparing ...")
+            self.pos_frm.pack(fill="x")
+            self.time_var.set(hms(0))
+        job = jobs[-1]
+        data = job["position"]
+        if data is None:                                   # still loading the models
+            self.time_var.set(hms(0))
+            self.pos_bar["value"] = 0
+            self.pos_var.set("Preparing ...")
+            return
+        percent = int(data["overall"] * 100)
+        self.time_var.set(f"{hms(data['pos'])} / {hms(data['total'])}")
+        self.pos_bar["value"] = percent
+        text = f"{data['note']}: {percent}% overall" if data["note"] else f"{percent}%"
+        if job["kind"] == "with speakers":                 # speaker identification reports nothing
+            text = (f"Transcription: {percent}%" if not job["stage"].startswith("Identifying")
+                    else "Transcription done, identifying speakers ...")
+        self.pos_var.set(text)
+
     # ── Event loop ──────────────────────────────────────────────────────────────
     def poll(self):
         while True:
@@ -1098,6 +1153,7 @@ class App:
             elif cmd == "quit":
                 self.request_quit()
         self.handle_tx_events()
+        self.update_position()
         if self.recording:
             m, s = divmod(int(self.elapsed), 60)
             h, m = divmod(m, 60)
