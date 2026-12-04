@@ -11,6 +11,7 @@ Records microphone + system audio with the default devices to <Output folder>/<t
 the transcript and the log file are saved in that same folder.
 The optional "Name" field replaces "meeting" in the file names (e.g. <timestamp>_Budget_review.mp3);
 it is emptied when the recording stops.
+It also names the transcript and log of an existing file you transcribe, and is then emptied.
 The window can be minimized to the system tray (the window's minimize button, the
 "Minimize to tray" button, or closing the window while recording).
 Tray icon: red = recording, grey = idle. Right-click for Show / Start / Stop / Quit.
@@ -387,12 +388,16 @@ class App:
         if hasattr(self, "root_dir_var"):
             self.root_dir_var.set(str(root))
 
+    def in_meeting_dir(self, audio: Path) -> bool:
+        """True for a file in a recording's own folder inside the output folder."""
+        return audio.parent.parent == self.root_dir
+
     def meeting_dir(self, audio: Path) -> Path:
         """The folder that holds the transcript and log of an audio file: its own folder when it
         is a recording inside the output folder; otherwise a <timestamp>_<name> folder there (with
         the timestamp from the file name when it has one)."""
         if audio not in self.meeting_dirs:
-            if audio.parent.parent == self.root_dir:
+            if self.in_meeting_dir(audio):
                 folder = audio.parent
             else:
                 folder = self.root_dir / output_names.stamped(audio.stem)
@@ -705,16 +710,27 @@ class App:
 
     def pick_recording(self):
         """Choose an existing audio file (default: the output folder) and transcribe it
-        with the mode, language and model currently selected in the window."""
+        with the mode, language and model currently selected in the window. A filled-in "Name"
+        field names the transcript and log (<timestamp>_<name>) and is then emptied."""
         start = self.root_dir if self.root_dir.is_dir() else self.root_dir.parent
         chosen = filedialog.askopenfilename(parent=self.root, title="Choose a recording to transcribe",
                                             initialdir=str(start), filetypes=AUDIO_TYPES)
         if not chosen:
             return  # cancelled
         path = Path(chosen)
-        self.cur_log = self.log_path_for(path)
+        # During a recording the field holds that recording's name: leave it alone
+        custom = None if self.recording else clean_name(self.rec_name.get())
+        if custom:
+            name = output_names.stamped(custom, path.stem)
+            folder = path.parent if self.in_meeting_dir(path) else self.root_dir / name
+            log = folder / f"{name}.log.txt"
+        else:
+            name, folder, log = path.stem, self.meeting_dir(path), self.log_path_for(path)
+        self.cur_log = log
         self.status.set(f"Selected {path.name}")
-        self.launch_transcription(path, name=path.stem, show_position=True)
+        self.launch_transcription(path, name=name, show_position=True, folder=folder, log=log)
+        if custom:
+            self.rec_name.set("")
 
     def pick_dir(self):
         """Choose the output folder (every recording gets its own subfolder in it)."""
@@ -804,19 +820,20 @@ class App:
         except OSError as e:
             self.status.set(f"Could not open {path.name}: {e}")
 
-    def launch_transcription(self, path, name="meeting", show_position=False):
+    def launch_transcription(self, path, name="meeting", show_position=False,
+                             folder: Path | None = None, log: Path | None = None):
         """Transcribe in a hidden background process; progress and result show in the Status box."""
         with_speakers = self.mode.get() == "speakers"
         cmd = rm.transcribe_command(path, name, self.lang.get() or None,
                                     self.model.get() or None, speakers=with_speakers,
-                                    output_dir=self.meeting_dir(path))
+                                    output_dir=folder or self.meeting_dir(path))
         # Use python.exe (not pythonw.exe): the scripts print their progress to stderr
         cmd[0] = str(Path(sys.executable).with_name("python.exe"))
         if show_position:
             cmd.append("--progress")
         self.job_seq += 1
         jid = self.job_seq
-        log = self.log_path_for(path)
+        log = log or self.log_path_for(path)
         self.jobs[jid] = {"file": path.name, "start": time.monotonic(), "stage": "Starting",
                           "kind": "with speakers" if with_speakers else "normal", "log": log,
                           "show_position": show_position, "position": None}
