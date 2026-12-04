@@ -55,13 +55,13 @@ import argparse
 import getpass
 import os
 import sys
-from datetime import datetime
 from pathlib import Path
 
 import logging
 import warnings
 
 import meeting_settings
+import output_names
 import progress
 import requirements_check
 from stereo_check import same_signal
@@ -233,12 +233,13 @@ def parse_names(raw: str | None) -> list[str] | None:
 def build_output_path(audio_path: Path, requested: Path | None,
                       output_dir: Path | None = None) -> Path:
     """Write '<timestamp>_<name>.txt' into output_dir, or by default into its own subfolder
-    <output folder>/<timestamp>_<name>."""
+    <output folder>/<timestamp>_<name>. The timestamp is the recording's own when its file name
+    has one (see output_names); an existing transcript is never overwritten."""
     stem = requested.stem if requested else audio_path.stem
-    ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    folder = output_dir or OUTPUT_ROOT / f"{ts}_{stem}"
+    base = output_names.stamped(stem, audio_path.stem)
+    folder = output_dir or OUTPUT_ROOT / base
     folder.mkdir(parents=True, exist_ok=True)
-    return folder / f"{ts}_{stem}.txt"
+    return output_names.unused(folder, base)
 
 
 # ── Whisper ──────────────────────────────────────────────────────────────────────

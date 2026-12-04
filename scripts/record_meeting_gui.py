@@ -9,7 +9,8 @@ Usage:
 
 Records microphone + system audio with the default devices to <Output folder>/<timestamp>_meeting/<timestamp>_meeting.mp3 (default output folder: Documents/Meeting Recorder);
 the transcript and the log file are saved in that same folder.
-The optional "Name" field replaces "meeting" in the file names (e.g. <timestamp>_Budget_review.mp3).
+The optional "Name" field replaces "meeting" in the file names (e.g. <timestamp>_Budget_review.mp3);
+it is emptied when the recording stops.
 The window can be minimized to the system tray (the window's minimize button, the
 "Minimize to tray" button, or closing the window while recording).
 Tray icon: red = recording, grey = idle. Right-click for Show / Start / Stop / Quit.
@@ -65,6 +66,7 @@ except ImportError:
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import meeting_settings as ms
+import output_names
 import progress
 import record_meeting as rm  # importable even when its recording packages are missing
 import requirements_check as rc
@@ -387,12 +389,13 @@ class App:
 
     def meeting_dir(self, audio: Path) -> Path:
         """The folder that holds the transcript and log of an audio file: its own folder when it
-        is a recording inside the output folder; otherwise a new <timestamp>_<name> folder there."""
+        is a recording inside the output folder; otherwise a <timestamp>_<name> folder there (with
+        the timestamp from the file name when it has one)."""
         if audio not in self.meeting_dirs:
             if audio.parent.parent == self.root_dir:
                 folder = audio.parent
             else:
-                folder = self.root_dir / f"{time.strftime('%Y-%m-%d_%H-%M-%S')}_{audio.stem}"
+                folder = self.root_dir / output_names.stamped(audio.stem)
             self.meeting_dirs[audio] = folder
         return self.meeting_dirs[audio]
 
@@ -670,6 +673,7 @@ class App:
         self.btn.config(text="● Start recording")
         self.set_controls(True)
         self.name_entry.state(["!disabled"])
+        self.rec_name.set("")      # the name belongs to the recording that just ended
         path = self.mp3_path
         sess = self.session
         if sess is not None:

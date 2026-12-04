@@ -67,6 +67,7 @@ python scripts/transcribe_file.py audio.mp3 --cpu
 
 ## Output
 
+- A file name that already starts with a `<YYYY-MM-DD_HH-MM-SS>` timestamp (such as a recording) keeps that timestamp, so the transcript is named after the recording; other files get the time of transcription. An existing transcript is not overwritten: `_2`, `_3`, ... is added.
 - The transcribed text is written (UTF-8) to `<output folder>\<YYYY-MM-DD_HH-MM-SS>_<name>\<YYYY-MM-DD_HH-MM-SS>_<name>.txt` (or the `--output-dir` folder). The folder is created if it doesn't exist.
 - The same text is also printed to **stdout**, so you can pipe it:
   ```powershell
