@@ -53,8 +53,11 @@ Whisper models are **multilingual** — a single model handles all its languages
 | base | ~145 MB | fast | low |
 | small | ~460 MB | good | good |
 | medium | ~1.5 GB | slower | high |
+| large-v3-turbo | ~1.6 GB | fast on a GPU | below large-v2 in a short Dutch test |
 | large-v2 | ~3.1 GB | slowest | highest |
 | large-v3 | ~3.1 GB | slowest | highest |
+
+On an NVIDIA GPU the models run in `int8_float16` mode, which uses less memory than `float16` and was much faster on a 4 GB card.
 
 Models are downloaded automatically on first use and cached in:
 ```

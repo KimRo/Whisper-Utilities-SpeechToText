@@ -14,7 +14,7 @@ python scripts/transcribe_tts.py [options]
 |---|---|---|
 | `-l`, `--language` `LANG` | prompted | Language code (`en`, `nl`, or any code from the Other list). Skips the language prompt when provided. |
 | `-d`, `--device` `INDEX` | prompted | Microphone device index. Use `--list-devices` to find the right number. Skips the device prompt when provided. |
-| `-m`, `--model` `SIZE` | prompted | Whisper model: `tiny` / `base` / `small` / `medium` / `large-v2` / `large-v3`. Skips the model prompt when provided. |
+| `-m`, `--model` `SIZE` | prompted | Whisper model: `tiny` / `base` / `small` / `medium` / `large-v3-turbo` / `large-v2` / `large-v3`. Skips the model prompt when provided. |
 | `--cpu` | off | Force CPU inference even when CUDA is available. |
 | `--list-devices` | — | Print available input devices and exit. |
 
@@ -97,3 +97,5 @@ Models are cached in:
 ```
 C:\Users\<you>\.cache\huggingface\hub\models--Systran--faster-whisper-<size>\
 ```
+
+(`large-v3-turbo` is in `models--mobiuslabsgmbh--faster-whisper-large-v3-turbo`.)

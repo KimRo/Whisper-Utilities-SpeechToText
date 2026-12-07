@@ -37,7 +37,7 @@ Running the script without arguments starts a short setup sequence:
 |---|---|---|
 | `-l`, `--language` `LANG` | `nl` | Language code. Any valid Whisper code works (`en`, `nl`, `fr`, `de`, …). |
 | `-o`, `--output` `NAME` | `<audio stem>` | Output base name. Any folder or extension given is ignored; the file is always saved to `transcripts\<timestamp>_<name>.txt` (e.g. `meeting.mp3` → `transcripts\2026-11-25_14-30-05_meeting.txt`). |
-| `--model` `SIZE` | `small` | Whisper model: `tiny` / `base` / `small` / `medium` / `large-v2` / `large-v3`. |
+| `--model` `SIZE` | `small` | Whisper model: `tiny` / `base` / `small` / `medium` / `large-v3-turbo` / `large-v2` / `large-v3`. |
 | `--cpu` | off | Force CPU inference even when CUDA is available. |
 
 ### Examples
@@ -105,6 +105,8 @@ Models are cached automatically on first use in:
 C:\Users\<you>\.cache\huggingface\hub\models--Systran--faster-whisper-<size>\
 ```
 
+(`large-v3-turbo` is in `models--mobiuslabsgmbh--faster-whisper-large-v3-turbo`.)
+
 Approximate sizes:
 
 | Model | Disk |
@@ -113,5 +115,6 @@ Approximate sizes:
 | base | ~145 MB |
 | small | ~460 MB |
 | medium | ~1.5 GB |
+| large-v3-turbo | ~1.6 GB |
 | large-v2 | ~3.1 GB |
 | large-v3 | ~3.1 GB |

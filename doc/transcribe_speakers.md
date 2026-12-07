@@ -42,6 +42,15 @@ python scripts/transcribe_speakers.py            # interactive
 | `--names A,B,C` | Names for the remote speakers, in order of first appearance |
 | `--dual-channel auto\|on\|off` | Treat a stereo file as microphone (left) + system audio (right). `auto` (default) = on for 2-channel files with different sound per channel |
 | `--me NAME` | Label for the microphone channel (default `You`) |
+| `--words-only` | Only transcribe: save the text without speaker names and the words (no Hugging Face token needed) |
+| `--retranscribe` | Transcribe again even when saved words can be reused |
+
+## Two separate steps
+
+1. **Transcribe.** The words are saved as `<name>.words.json`, plus a transcript without speaker names. Whisper is then unloaded so the speaker model has the GPU to itself.
+2. **Identify the speakers.** The transcript is rewritten with speaker names.
+
+If step 2 fails or is interrupted, the text is already on disk. Running the script again for the same audio, model, language and output folder reuses the saved words and only repeats step 2, so you can also try another `--speakers` value without transcribing again. In the recorder window, use **Transcribe a recording…** on a file in its own meeting folder, with an empty **Name** field.
 
 ## Meetings recorded with separate channels
 

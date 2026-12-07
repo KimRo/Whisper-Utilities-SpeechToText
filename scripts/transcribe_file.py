@@ -15,35 +15,18 @@ Options:
     -l, --language   Language code, e.g. en, nl, fr, de (28 supported; default: nl)
     -o, --output     Output base name (default: input stem). Always saved to the
                      transcripts folder as <YYYY-MM-DD_HH-MM-SS>_<name>.txt
-    --model          Whisper model size: tiny/base/small/medium/large-v2/large-v3 (default: small)
+    --model          Whisper model size: tiny/base/small/medium/large-v3-turbo/large-v2/large-v3 (default: small)
     --cpu            Force CPU even if CUDA is available
     --progress       Print the position reached to stderr (used by the recorder window)
 """
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
-def _prepare_cuda_dlls() -> None:
-    """Windows: expose the CUDA DLLs bundled with torch (cublas, cudnn) to ctranslate2.
+import cuda_dlls
 
-    Without this, GPU transcription can fail with 'cublas64_12.dll is not found' unless
-    torch happens to be imported first. Only the folder is added; torch is not loaded.
-    """
-    if sys.platform != "win32":
-        return
-    import importlib.util
-    spec = importlib.util.find_spec("torch")
-    if spec is None or not spec.submodule_search_locations:
-        return
-    lib = Path(list(spec.submodule_search_locations)[0]) / "lib"
-    if lib.is_dir():
-        os.environ["PATH"] = str(lib) + os.pathsep + os.environ.get("PATH", "")
-        os.add_dll_directory(str(lib))
-
-
-_prepare_cuda_dlls()
+cuda_dlls.prepare()
 
 import meeting_settings  # noqa: E402
 import output_names  # noqa: E402
@@ -73,7 +56,7 @@ _RD  = "\033[91m"  # bright red
 _WH  = "\033[97m"  # bright white
 
 # ── Data ────────────────────────────────────────────────────────────────────────
-MODELS = ["tiny", "base", "small", "medium", "large-v2", "large-v3"]
+MODELS = ["tiny", "base", "small", "medium", "large-v3-turbo", "large-v2", "large-v3"]
 
 LANG_ALIASES = {
     "en": "en", "english": "en",
@@ -181,7 +164,7 @@ def load_model(model_size: str, force_cpu: bool) -> WhisperModel:
     print(f"{_CY}Loading Whisper '{model_size}' model...{_R}", file=sys.stderr)
     if not force_cpu:
         try:
-            model = WhisperModel(model_size, device="cuda", compute_type="float16")
+            model = WhisperModel(model_size, device="cuda", compute_type="int8_float16")
             print(f"{_GR}Loaded on GPU (CUDA).{_R}", file=sys.stderr)
             return model
         except Exception:

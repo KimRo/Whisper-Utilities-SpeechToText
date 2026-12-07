@@ -296,8 +296,10 @@ def open_sources(pa, mic: int | None = None, loopback: int | None = None,
 
 def transcribe_command(mp3_path: Path, name: str | None, language: str | None = None,
                        model: str | None = None, cpu: bool = False,
-                       speakers: bool = False, output_dir: Path | None = None) -> list[str]:
-    """Command that transcribes the recording; speakers=True labels who says what."""
+                       speakers: bool = False, output_dir: Path | None = None,
+                       num_speakers: int | None = None, words_only: bool = False) -> list[str]:
+    """Command that transcribes the recording; speakers=True labels who says what.
+    num_speakers and words_only only apply with speakers=True (see transcribe_speakers.py)."""
     script = "transcribe_speakers.py" if speakers else "transcribe_file.py"
     cmd = [sys.executable, str(SCRIPT_DIR / script), str(mp3_path),
            "-o", Path(name).stem if name else "meeting"]
@@ -309,6 +311,10 @@ def transcribe_command(mp3_path: Path, name: str | None, language: str | None = 
         cmd += ["--cpu"]
     if output_dir:
         cmd += ["--output-dir", str(output_dir)]
+    if speakers and words_only:
+        cmd += ["--words-only"]
+    elif speakers and num_speakers:
+        cmd += ["--speakers", str(num_speakers)]
     return cmd
 
 

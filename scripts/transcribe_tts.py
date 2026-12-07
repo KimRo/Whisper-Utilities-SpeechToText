@@ -324,7 +324,7 @@ def select_language() -> str:
         print(f"{_OR}Enter E, D, or O.{_R}")
 
 
-MODELS = ["tiny", "base", "small", "medium", "large-v2", "large-v3"]
+MODELS = ["tiny", "base", "small", "medium", "large-v3-turbo", "large-v2", "large-v3"]
 
 
 def _dir_size(path: Path) -> int:
@@ -347,7 +347,8 @@ def _local_model_info() -> dict[str, tuple[Path, int]]:
 
     info: dict[str, tuple[Path, int]] = {}
     for model in MODELS:
-        folder = hub_cache / f"models--Systran--faster-whisper-{model}"
+        owner = "mobiuslabsgmbh" if model == "large-v3-turbo" else "Systran"
+        folder = hub_cache / f"models--{owner}--faster-whisper-{model}"
         if folder.exists():
             info[model] = (folder, _dir_size(folder))
     return info
@@ -415,7 +416,7 @@ def load_model(size: str, force_cpu: bool) -> WhisperModel:
     print(f"{_CY}Loading Whisper '{size}' model...{_R}")
     if not force_cpu:
         try:
-            m = WhisperModel(size, device="cuda", compute_type="float16")
+            m = WhisperModel(size, device="cuda", compute_type="int8_float16")
             print(f"{_GR}Loaded on GPU (CUDA).{_R}\n")
             return m
         except Exception:
@@ -440,7 +441,7 @@ def parse_args() -> argparse.Namespace:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Models (fastest → most accurate):\n"
-            "  tiny, base, small, medium, large-v2, large-v3\n\n"
+            "  tiny, base, small, medium, large-v3-turbo, large-v2, large-v3\n\n"
             "Examples:\n"
             "  python transcribe_tts.py\n"
             "  python transcribe_tts.py -l en -m medium\n"
@@ -456,7 +457,7 @@ def parse_args() -> argparse.Namespace:
                              "Use --list-devices to see options.")
     parser.add_argument("-m", "--model", default=None,
                         metavar="SIZE",
-                        help="Whisper model: tiny/base/small/medium/large-v2/large-v3 "
+                        help="Whisper model: tiny/base/small/medium/large-v3-turbo/large-v2/large-v3 "
                              "(prompted if omitted)")
     parser.add_argument("--cpu", action="store_true",
                         help="Force CPU inference even if CUDA is available")

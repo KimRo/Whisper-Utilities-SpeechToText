@@ -22,6 +22,10 @@ labels who says what (needs the one-time Hugging Face token, see doc/transcribe_
 "Transcribe a recording..." does the same for any existing audio file you pick (the dialog
 opens in the recordings folder), using the mode, language and model selected in the window.
 Meanwhile the large timer shows "position / length" of the audio, with a progress bar below it.
+"Speakers" is the number of people for "With speakers" (empty = detect automatically; with separate
+channels, not counting your own microphone). Like "Name" it applies to one recording and is then
+emptied. With split recording the parts are only transcribed; the speakers are identified once, on
+the whole recording, after it is stopped.
 The recording format (MP3 or WAV, both 16 kHz mono and sized for voice) is chosen below "Model".
 Everything shown in the Status box is also logged, with timestamps, to <recording folder>/<recording name>.log.txt
 (next to the recording; transcribing an existing file appends to <that file's name>.log.txt).
@@ -71,6 +75,7 @@ import output_names
 import progress
 import record_meeting as rm  # importable even when its recording packages are missing
 import requirements_check as rc
+import saved_words
 
 try:
     import pystray
@@ -79,11 +84,12 @@ except ImportError:
 
 LANGUAGES = ["nl", "en", "fr", "de", "es", "it", "pt", "pl", "sv", "da", "no", "fi"]
 FORMATS = {"MP3 (small, 64 kbps voice)": "mp3", "WAV (16 kHz 16-bit, uncompressed)": "wav"}
-MODELS = ["tiny", "base", "small", "medium", "large-v2", "large-v3"]
+MODELS = ["tiny", "base", "small", "medium", "large-v3-turbo", "large-v2", "large-v3"]
 DEFAULT_MODEL = "medium"
 OFF = "Off (don't record this source)"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")                     # colour codes in the scripts' output
-STAGES = ("Loading", "Transcribing", "Identifying", "Language")   # progress lines worth showing
+STAGES = ("Loading", "Transcribing", "Identifying", "Language",   # progress lines worth showing
+          "Reusing", "Text saved")
 RECENT_LINES = 6                                                 # events shown in the Status box
 TX_COLORS = {"busy": "#555555", "ok": "#1a7f37", "fail": "#c62828"}
 STAMP = re.compile(r"^\[(\d+):(\d\d):(\d\d)\]", re.M)             # "[HH:MM:SS]" at a line start
@@ -258,13 +264,21 @@ class App:
         self.radio_speakers = ttk.Radiobutton(mode_frm, text="With speakers", value="speakers",
                                               variable=self.mode)
         self.radio_speakers.pack(side="left", padx=(12, 0))
+        # Number of speakers for this one recording; digits only, empty = detect automatically
+        self.speaker_var = tk.StringVar()
+        digits = (root.register(lambda v: v == "" or (v.isdigit() and len(v) <= 2)), "%P")
+        ttk.Label(mode_frm, text="Speakers").pack(side="left", padx=(16, 0))
+        self.speaker_entry = ttk.Entry(mode_frm, textvariable=self.speaker_var, width=3,
+                                       validate="key", validatecommand=digits)
+        self.speaker_entry.pack(side="left", padx=(6, 0))
+        ttk.Label(mode_frm, text="(empty = auto)", foreground="#666666").pack(side="left", padx=(4, 0))
         self.lang = tk.StringVar(value="nl")
         self.model = tk.StringVar(value=DEFAULT_MODEL)
         ttk.Label(frm, text="Language").grid(row=11, column=0, sticky="w", pady=(4, 0))
         self.lang_box = ttk.Combobox(frm, textvariable=self.lang, values=LANGUAGES, width=8)
         self.lang_box.grid(row=11, column=1, sticky="w", padx=(8, 0), pady=(4, 0))
         ttk.Label(frm, text="Model").grid(row=12, column=0, sticky="w")
-        self.model_box = ttk.Combobox(frm, textvariable=self.model, values=MODELS, width=8,
+        self.model_box = ttk.Combobox(frm, textvariable=self.model, values=MODELS, width=14,
                                       state="readonly")
         self.model_box.grid(row=12, column=1, sticky="w", padx=(8, 0))
         self.format = tk.StringVar(value=next(iter(FORMATS)))
@@ -545,7 +559,8 @@ class App:
                 cb.state(["disabled"])
         if not can["transcribe"]:
             self.transcribe.set(False)
-            for w in (self.transcribe_cb, self.radio_normal, self.radio_speakers, self.pick_btn):
+            for w in (self.transcribe_cb, self.radio_normal, self.radio_speakers, self.pick_btn,
+                      self.speaker_entry):
                 w.state(["disabled"])
             for box in (self.lang_box, self.model_box):
                 box.config(state="disabled")
@@ -553,6 +568,7 @@ class App:
         elif not can["speakers"]:
             self.mode.set("normal")
             self.radio_speakers.state(["disabled"])
+            self.speaker_entry.state(["disabled"])
         if not can["tray"] or pystray is None:
             self.tray_btn.state(["disabled"])
         report = missing_report(self.missing)
@@ -670,6 +686,10 @@ class App:
             self.status.set("Saving ...")
             self.stop_evt.set()
 
+    def speaker_count(self) -> int | None:
+        """The filled-in number of speakers; None (empty or 0) = detect automatically."""
+        return int(self.speaker_var.get() or 0) or None
+
     def finish(self):
         """Called from the UI thread once the worker has finished."""
         res, self.result = self.result, None
@@ -679,10 +699,13 @@ class App:
         self.set_controls(True)
         self.name_entry.state(["!disabled"])
         self.rec_name.set("")      # the name belongs to the recording that just ended
+        num_speakers = self.speaker_count()
+        self.speaker_var.set("")   # and so does the number of speakers
         path = self.mp3_path
         sess = self.session
         if sess is not None:
             sess["recording_done"] = True
+            sess["num_speakers"] = num_speakers
             if res["error"]:
                 self.status.set(f"Error: {res['error']}")
             elif not sess["parts"]:
@@ -703,7 +726,8 @@ class App:
                 msg += f" — warning: silent source(s): {', '.join(res['silent'])}"
             self.status.set(msg)
             if self.transcribe.get():
-                self.launch_transcription(path, name=self.name or "meeting")
+                self.launch_transcription(path, name=self.name or "meeting",
+                                          num_speakers=num_speakers)
         self.refresh_icon()
         if self.quit_after_stop:
             self.quit()
@@ -728,9 +752,13 @@ class App:
             name, folder, log = path.stem, self.meeting_dir(path), self.log_path_for(path)
         self.cur_log = log
         self.status.set(f"Selected {path.name}")
-        self.launch_transcription(path, name=name, show_position=True, folder=folder, log=log)
+        num_speakers = None if self.recording else self.speaker_count()
+        self.launch_transcription(path, name=name, show_position=True, folder=folder, log=log,
+                                  num_speakers=num_speakers)
         if custom:
             self.rec_name.set("")
+        if num_speakers and self.mode.get() == "speakers":
+            self.speaker_var.set("")
 
     def pick_dir(self):
         """Choose the output folder (every recording gets its own subfolder in it)."""
@@ -821,12 +849,18 @@ class App:
             self.status.set(f"Could not open {path.name}: {e}")
 
     def launch_transcription(self, path, name="meeting", show_position=False,
-                             folder: Path | None = None, log: Path | None = None):
-        """Transcribe in a hidden background process; progress and result show in the Status box."""
-        with_speakers = self.mode.get() == "speakers"
-        cmd = rm.transcribe_command(path, name, self.lang.get() or None,
-                                    self.model.get() or None, speakers=with_speakers,
-                                    output_dir=folder or self.meeting_dir(path))
+                             folder: Path | None = None, log: Path | None = None,
+                             num_speakers: int | None = None, session: dict | None = None):
+        """Transcribe in a hidden background process; progress and result show in the Status box.
+        session: a finished split recording, whose settings are used instead of the window's."""
+        if session:
+            with_speakers, lang, model = True, session["lang"], session["model"]
+        else:
+            with_speakers = self.mode.get() == "speakers"
+            lang, model = self.lang.get() or None, self.model.get() or None
+        cmd = rm.transcribe_command(path, name, lang, model, speakers=with_speakers,
+                                    output_dir=folder or self.meeting_dir(path),
+                                    num_speakers=num_speakers)
         # Use python.exe (not pythonw.exe): the scripts print their progress to stderr
         cmd[0] = str(Path(sys.executable).with_name("python.exe"))
         if show_position:
@@ -837,8 +871,9 @@ class App:
         self.jobs[jid] = {"file": path.name, "start": time.monotonic(), "stage": "Starting",
                           "kind": "with speakers" if with_speakers else "normal", "log": log,
                           "show_position": show_position, "position": None}
+        count = f", {num_speakers} speaker(s)" if with_speakers and num_speakers else ""
         self.log(log, f"Transcribing {path.name} ({self.jobs[jid]['kind']}, language "
-                      f"{self.lang.get() or 'auto'}, model {self.model.get() or 'default'})")
+                      f"{lang or 'auto'}, model {model or 'default'}{count})")
         threading.Thread(target=self.run_transcription, args=(jid, cmd), daemon=True).start()
         self.update_tx_progress()
         self.update_open_btn()
@@ -910,6 +945,7 @@ class App:
             "parts": [], "failed": False, "recording_done": False, "merging": False,
             "merger": rm.Merger(self.mp3_path), "merge_error": None,
             "speakers": speakers, "lang": self.lang.get() or None, "model": self.model.get() or None,
+            "num_speakers": None, "words": [], "words_meta": None,
             "log": self.log_path_for(self.mp3_path),
         }
         self.part_q = queue.Queue()
@@ -917,7 +953,7 @@ class App:
         self.part_cur = None
         self.log(self.session["log"],
                  f"Split recording every {minutes} min; transcribing each part in the background "
-                 f"({'with speakers' if speakers else 'normal'}, language "
+                 f"({'speakers are identified after stopping' if speakers else 'normal'}, language "
                  f"{self.session['lang'] or 'auto'}, model {self.session['model'] or 'default'}); "
                  f"combined transcript: {self.session['combined'].name}")
         threading.Thread(target=self.part_runner, args=(self.session, self.part_q),
@@ -942,7 +978,8 @@ class App:
                 continue
             name = f"{sess['name']}_part{index:02d}"
             cmd = rm.transcribe_command(path, name, sess["lang"], sess["model"],
-                                        speakers=sess["speakers"], output_dir=sess["tx_dir"])
+                                        speakers=sess["speakers"], output_dir=sess["tx_dir"],
+                                        words_only=sess["speakers"])
             cmd[0] = str(Path(sys.executable).with_name("python.exe"))
             ok, detail = self.run_script(
                 cmd, lambda line, i=index: self.tx_events.put(("part_stage", i, line)))
@@ -952,6 +989,8 @@ class App:
                 try:
                     text = tfile.read_text(encoding="utf-8").strip()
                     tfile.unlink()                  # its text now lives in the combined file
+                    if sess["speakers"]:
+                        self.collect_words(sess, saved_words.path_for(tfile), offset)
                 except OSError as e:
                     ok, detail = False, f"could not read {detail}: {e}"
             if ok and text:     # no-op for plain text; shifts "[HH:MM:SS]" stamps (speakers / You-External)
@@ -966,6 +1005,17 @@ class App:
                 ok, detail = False, f"could not write {sess['combined'].name}: {e}"
             self.merge_part(sess, path, index)      # transcription finished: add it to the recording
             self.tx_events.put(("part_done", index, ok, detail))
+
+    def collect_words(self, sess: dict, path: Path, offset: float):
+        """Runner thread: keep a part's words, at their time in the whole recording."""
+        data = saved_words.load(path)
+        if data is None:
+            sess["words_meta"] = False             # incomplete: transcribe the whole file later
+            return
+        sess["words"] += [(s + offset, e + offset, w) for s, e, w in data["words"]]
+        if sess["words_meta"] is None:
+            sess["words_meta"] = (data["model"], data["language"])
+        path.unlink(missing_ok=True)
 
     def merge_part(self, sess: dict, path: Path, index: int):
         """Runner thread: append a part's audio to the merged recording (once, in order)."""
@@ -1023,10 +1073,17 @@ class App:
         elif kind == "merged":
             self.log(log, rest[0])
             self.session = None
-            ok = not sess["failed"]
+            if sess["speakers"] and rest[1]:       # now identify the speakers in the whole file
+                self.set_tx("")
+                self.launch_transcription(sess["final"], name=sess["name"], show_position=True,
+                                          folder=sess["tx_dir"], log=log,
+                                          num_speakers=sess["num_speakers"], session=sess)
+                return
+            ok = not sess["failed"] and not sess["speakers"]
+            problem = (f"Speakers were not identified; the text is in {sess['combined'].name}."
+                       if sess["speakers"] else f"Some parts failed, see {sess['combined'].name}.")
             self.set_tx(f"Transcription finished: {sess['combined'].name}\n{rest[0]}" if ok else
-                        f"Some parts failed, see {sess['combined'].name}.\n{rest[0]}",
-                        "ok" if ok else "fail")
+                        f"{problem}\n{rest[0]}", "ok" if ok else "fail")
             self.update_open_btn()
             self.update_log_btn()
             self.show()
@@ -1052,6 +1109,7 @@ class App:
         part was transcribed."""
         parts = [p for p, _ in sess["parts"]]
         final = sess["final"]
+        merged = False
         try:
             seconds = sess["merger"].close()
             expected = sum(d for _, d in sess["parts"])
@@ -1060,6 +1118,7 @@ class App:
             if abs(seconds - expected) > 2.0 or final.stat().st_size == 0:
                 raise RuntimeError(f"merged recording is {seconds:.1f} s, expected {expected:.1f} s")
             detail = f"Recording merged into {final.name}"
+            merged = True
             if not sess["failed"]:
                 for p in parts:
                     p.unlink(missing_ok=True)
@@ -1069,7 +1128,15 @@ class App:
         except Exception as e:  # noqa: BLE001 - report anything to the UI
             final.unlink(missing_ok=True)           # the incomplete merge result
             detail = f"Could not merge the parts ({e}); the part files are kept"
-        self.tx_events.put(("merged", detail))
+        if merged and sess["words_meta"] and not sess["failed"]:
+            # the speaker step finds these and does not transcribe the whole recording again
+            model, language = sess["words_meta"]
+            try:
+                saved_words.save(saved_words.path_for(sess["combined"]), final, model, language,
+                                 expected, sess["words"])
+            except OSError:
+                pass                                # then it is transcribed again
+        self.tx_events.put(("merged", detail, merged))
 
     def set_tx(self, text: str, kind: str = "busy"):
         """Show (or hide, when empty) the transcription line in the Status box."""

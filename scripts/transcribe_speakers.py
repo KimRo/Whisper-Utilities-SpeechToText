@@ -45,6 +45,13 @@ Options:
                      split into Speaker 1, 2, ... auto = on for 2-channel files.
     --me NAME        Label for the microphone channel (default: You). Everyone talking into
                      that microphone, e.g. all people in your room, gets this label.
+    --words-only     Only transcribe: save the text without speaker names and the words.
+    --retranscribe   Transcribe again even when saved words can be reused.
+
+The two steps are separate. Transcribing comes first; its words are saved next to the
+transcript (<name>.words.json), together with a text without speaker names. Then the speakers
+are identified. Running the script again for the same audio, model and language (e.g. with
+another --speakers) reuses the saved words and only repeats the second step.
 
 Note: overlapping speech is assigned to a single speaker per word, so crosstalk
 is not separated perfectly. Speaker changes are snapped to sentence boundaries
@@ -52,6 +59,7 @@ is not separated perfectly. Speaker changes are snapped to sentence boundaries
 """
 
 import argparse
+import gc
 import getpass
 import os
 import sys
@@ -60,11 +68,15 @@ from pathlib import Path
 import logging
 import warnings
 
+import cuda_dlls
 import meeting_settings
 import output_names
 import progress
 import requirements_check
+import saved_words
 from stereo_check import same_signal
+
+cuda_dlls.prepare()   # Whisper needs them also when torch is not loaded (--words-only)
 
 # Known harmless messages from torch/pyannote that only bury the useful output. Each filter
 # matches one specific message; every other warning is still shown.
@@ -110,7 +122,7 @@ _RD  = "\033[91m"  # bright red
 _WH  = "\033[97m"  # bright white
 
 # ── Data ────────────────────────────────────────────────────────────────────────
-MODELS = ["tiny", "base", "small", "medium", "large-v2", "large-v3"]
+MODELS = ["tiny", "base", "small", "medium", "large-v3-turbo", "large-v2", "large-v3"]
 DEFAULT_MODEL = "medium"
 
 LANG_ALIASES = {
@@ -249,7 +261,7 @@ def load_whisper(model_size: str, force_cpu: bool):
     print(f"{_CY}Loading Whisper '{model_size}' model...{_R}", file=sys.stderr)
     if not force_cpu:
         try:
-            model = WhisperModel(model_size, device="cuda", compute_type="float16")
+            model = WhisperModel(model_size, device="cuda", compute_type="int8_float16")
             print(f"{_GR}Loaded on GPU (CUDA).{_R}", file=sys.stderr)
             return model
         except Exception:
@@ -260,8 +272,8 @@ def load_whisper(model_size: str, force_cpu: bool):
 
 
 def transcribe_words(audio_path: Path, model, lang: str,
-                     show_progress: bool = False) -> list[tuple[float, float, str]]:
-    """Return [(start, end, word), ...] for the whole file."""
+                     show_progress: bool = False) -> tuple[list[tuple[float, float, str]], float]:
+    """Return ([(start, end, word), ...], duration in seconds) for the whole file."""
     print(f"{_CY}Transcribing {_WH}{audio_path.name}{_CY} ...{_R}", file=sys.stderr)
     segments, info = model.transcribe(str(audio_path), language=lang, word_timestamps=True)
     print(f"{_DIM}Language : {lang}  |  Duration: {info.duration:.1f}s{_R}", file=sys.stderr)
@@ -272,7 +284,13 @@ def transcribe_words(audio_path: Path, model, lang: str,
         for w in seg.words or []:
             if w.word.strip():
                 words.append((w.start, w.end, w.word))
-    return words
+    return words, info.duration
+
+
+def unload_whisper(model) -> None:
+    """Free the (GPU) memory of the Whisper model for the speaker model."""
+    model.model.unload_model()
+    gc.collect()
 
 
 # ── Diarization ──────────────────────────────────────────────────────────────────
@@ -329,7 +347,7 @@ def find_hf_token() -> str | None:
 def load_diarizer(force_cpu: bool):
     try:
         from pyannote.audio import Pipeline
-        import torch
+        import torch  # noqa: F401 - fail here, not after the transcription
     except ImportError as exc:
         fail(f"Could not load pyannote.audio or PyTorch ({exc}). Run scripts\\install.bat")
 
@@ -371,13 +389,17 @@ def load_diarizer(force_cpu: bool):
                     "while logged in as the owner of this token and accept the terms. " + hint)
         fail(f"speaker model unavailable"
              f"{' (' + type(error).__name__ + ')' if error else ''}. {hint}")
+    return pipeline
+
+
+def move_to_gpu(pipeline, force_cpu: bool) -> None:
+    import torch
 
     if not force_cpu and torch.cuda.is_available():
         pipeline.to(torch.device("cuda"))
         print(f"{_GR}Speaker model on GPU (CUDA).{_R}", file=sys.stderr)
     else:
         print(f"{_OR}Speaker model on CPU (slow for long recordings).{_R}", file=sys.stderr)
-    return pipeline
 
 
 def diarize(samples, pipeline, num_speakers, min_speakers, max_speakers):
@@ -526,6 +548,35 @@ def render(paragraphs, labels: dict[str, str]) -> str:
     return "\n".join(f"[{fmt_time(start)}] {labels[spk]}: {text}" for start, spk, text in paragraphs)
 
 
+def load_dual(audio_path: Path, dual_mode: str):
+    """Return (channels, dual): the decoded audio and whether it is a microphone + system audio
+    recording."""
+    channels = load_audio_channels(audio_path)
+    if dual_mode == "on" and channels.shape[0] != 2:
+        fail("--dual-channel on needs a stereo file (left = microphone, right = system audio).")
+    dual = channels.shape[0] == 2 and dual_mode != "off"
+    if dual and dual_mode == "auto" and same_signal(channels[0], channels[1]):
+        print(f"{_DIM}Stereo file with the same sound on both channels: treated as mono.{_R}",
+              file=sys.stderr)
+        dual = False
+    return channels, dual
+
+
+def render_unlabelled(words, you=None, me: str = ME_LABEL, others: str = "External") -> str:
+    """The text before the speakers are identified. With separate channels (you: see
+    detect_you) the lines are labelled me / others, else only time-stamped."""
+    if you is not None:
+        paragraphs = build_paragraphs(words, [], you)
+        return render(paragraphs, {YOU: me, "SPEAKER_00": others})
+    lines: list[tuple[float, list[str]]] = []
+    for idx in split_sentences(words):
+        start = words[idx[0]][0]
+        if not lines or start - lines[-1][0] >= 30:      # a new line about every half minute
+            lines.append((start, []))
+        lines[-1][1].extend(words[i][2] for i in idx)
+    return "\n".join(f"[{fmt_time(start)}] {''.join(ws).strip()}" for start, ws in lines)
+
+
 # ── Entry ────────────────────────────────────────────────────────────────────────
 def main() -> None:
     parser = argparse.ArgumentParser(description="Transcribe an audio file and label the speakers.")
@@ -553,6 +604,11 @@ def main() -> None:
                              "auto = on for 2-channel files with different sound per channel")
     parser.add_argument("--me", default=ME_LABEL,
                         help=f"Label for the microphone channel (default: {ME_LABEL})")
+    parser.add_argument("--words-only", action="store_true",
+                        help="Only transcribe (no speaker identification); used for the parts of "
+                             "a split recording")
+    parser.add_argument("--retranscribe", action="store_true",
+                        help="Transcribe again even when saved words can be reused")
     args = parser.parse_args()
 
     # Redirected stdout on Windows may use a legacy codepage; never crash on printing.
@@ -564,8 +620,9 @@ def main() -> None:
 
     # Fail fast with a clear message, before any model is loaded. The Hugging Face token is only
     # required up front when nobody can be asked for it (no terminal).
-    requirements_check.require("transcribe", "speakers", token=not requirements_check.is_interactive(),
-                               tool="transcribe_speakers.py")
+    features = ["transcribe"] if args.words_only else ["transcribe", "speakers"]
+    requirements_check.require(*features, tool="transcribe_speakers.py",
+                               token=not args.words_only and not requirements_check.is_interactive())
 
     if args.audio is None:
         # ── Interactive mode ──────────────────────────────────────────────────
@@ -600,24 +657,35 @@ def main() -> None:
         names = parse_names(args.names)
         dual_mode, me_label = args.dual_channel, args.me
 
-    # Load the diarizer first so a missing token fails fast, before the slow transcription.
-    pipeline = load_diarizer(force_cpu)
-    whisper = load_whisper(model_name, force_cpu)
+    # Load the diarizer first so a missing token fails fast, before the slow transcription. It
+    # stays in normal memory until Whisper is done.
+    pipeline = None if args.words_only else load_diarizer(force_cpu)
 
-    words = transcribe_words(audio_path, whisper, lang_code, args.progress)
+    saved = None
+    if not (args.words_only or args.retranscribe):
+        saved = saved_words.find(output_path.parent, audio_path, model_name, lang_code)
+
+    if saved:
+        print(f"{_CY}Reusing the saved transcription (use --retranscribe to redo it).{_R}",
+              file=sys.stderr)
+        words, duration = saved["words"], saved["duration"]
+        if args.progress:
+            progress.emit(duration, duration, 1.0, "Transcription")
+    else:
+        whisper = load_whisper(model_name, force_cpu)
+        words, duration = transcribe_words(audio_path, whisper, lang_code, args.progress)
+        unload_whisper(whisper)
+
     if not words:
         print(f"{_OR}No speech detected.{_R}", file=sys.stderr)
         sys.exit(0)
 
-    channels = load_audio_channels(audio_path)
-    if dual_mode == "on" and channels.shape[0] != 2:
-        fail("--dual-channel on needs a stereo file (left = microphone, right = system audio).")
-    dual = channels.shape[0] == 2 and dual_mode != "off"
-    if dual and dual_mode == "auto" and same_signal(channels[0], channels[1]):
-        print(f"{_DIM}Stereo file with the same sound on both channels: treated as mono.{_R}",
-              file=sys.stderr)
-        dual = False
+    # Save before identifying speakers, so that a failure there does not cost the transcription
+    if not saved:
+        saved_words.save(saved_words.path_for(output_path), audio_path, model_name, lang_code,
+                         duration, words)
 
+    channels, dual = load_dual(audio_path, dual_mode)
     you = None
     if dual:
         print(f"{_DIM}Stereo file: left channel = microphone ('{me_label}'), right channel = "
@@ -627,6 +695,14 @@ def main() -> None:
         you = detect_you(words, mic, remote)
     else:
         remote = channels.mean(axis=0)
+
+    text = render_unlabelled(words, you, me_label)
+    output_path.write_text(text + "\n", encoding="utf-8")
+    if args.words_only:
+        print(f"{_GR}Saved : {_WH}{output_path}{_R}", file=sys.stderr)
+        print(text)
+        return
+    print(f"{_GR}Text saved without speaker names: {_WH}{output_path.name}{_R}", file=sys.stderr)
 
     if dual and float(abs(mic).max()) < 0.001:
         print(f"{_DIM}Note: the microphone channel (left) is silent in this recording (nobody "
@@ -638,7 +714,14 @@ def main() -> None:
               file=sys.stderr)
         turns = []
     else:
-        turns = diarize(remote, pipeline, num_speakers, min_speakers, max_speakers)
+        try:
+            move_to_gpu(pipeline, force_cpu)
+            turns = diarize(remote, pipeline, num_speakers, min_speakers, max_speakers)
+        except Exception as exc:
+            reason = " ".join(str(exc).split())[:200]
+            fail(f"speaker identification failed ({type(exc).__name__}: {reason}). The text "
+                 f"without speaker names is in {output_path.name}; run again to retry only the "
+                 f"speaker step.")
     paragraphs = build_paragraphs(words, turns, you)
     text = render(paragraphs, label_speakers(paragraphs, names, me_label))
 
