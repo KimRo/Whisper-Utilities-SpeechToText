@@ -2,6 +2,8 @@
 
 With them the speaker identification can be run (again) without transcribing again. A file is
 only reused for the very same audio (name, size, modification time), model and language.
+It is looked up in all transcript folders next to the one being written, because a file from
+outside the output folder can get a new folder on every run.
 """
 
 import json
@@ -40,9 +42,11 @@ def load(path: Path) -> dict | None:
 
 
 def find(folder: Path, audio: Path, model: str, language: str) -> dict | None:
-    """The newest saved words in folder that belong to this audio, model and language."""
+    """The newest saved words for this audio, model and language, in folder or one of the
+    folders next to it."""
     wanted = dict(_identity(audio), model=model, language=language)
-    for path in sorted(folder.glob("*" + SUFFIX), key=lambda p: p.stat().st_mtime, reverse=True):
+    found = set(folder.glob("*" + SUFFIX)) | set(folder.parent.glob("*/*" + SUFFIX))
+    for path in sorted(found, key=lambda p: p.stat().st_mtime, reverse=True):
         data = load(path)
         if data and all(data.get(k) == v for k, v in wanted.items()):
             return data

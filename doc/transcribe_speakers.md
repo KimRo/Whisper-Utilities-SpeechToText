@@ -50,7 +50,7 @@ python scripts/transcribe_speakers.py            # interactive
 1. **Transcribe.** The words are saved as `<name>.words.json`, plus a transcript without speaker names. Whisper is then unloaded so the speaker model has the GPU to itself.
 2. **Identify the speakers.** The transcript is rewritten with speaker names.
 
-If step 2 fails or is interrupted, the text is already on disk. Running the script again for the same audio, model, language and output folder reuses the saved words and only repeats step 2, so you can also try another `--speakers` value without transcribing again. In the recorder window, use **Transcribe a recording…** on a file in its own meeting folder, with an empty **Name** field.
+If step 2 fails or is interrupted, the text is already on disk. Running the script again for the same audio, model and language reuses the saved words and only repeats step 2, so you can also try another `--speakers` value without transcribing again. The saved words are looked up in the output folder's subfolders (with `--output-dir`: in that folder and the folders next to it), so this also works for files from elsewhere. The audio file must be unchanged (same name, size and modification time). In the recorder window, use **Transcribe a recording…**.
 
 ## Meetings recorded with separate channels
 
